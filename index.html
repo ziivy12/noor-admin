@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>لوحة رموز مساعد نور</title>
+<style>
+  :root { --brand: #6c5fd8; --ink: #1f2333; --muted: #6b7086; --line: #e6e7f0; --green: #0fae4f; --red: #c62f2f; }
+  * { box-sizing: border-box; font-family: "Segoe UI", Tahoma, Arial, sans-serif; }
+  body { margin: 0; background: #f7f7fb; color: var(--ink); padding: 24px 16px; }
+  main { max-width: 860px; margin: auto; }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+  label { display: block; font-weight: 600; font-size: 14px; margin-bottom: 6px; }
+  input { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 15px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .row input { flex: 1; min-width: 200px; }
+  button { border: 0; border-radius: 9px; padding: 10px 16px; background: var(--brand); color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; }
+  button.alt { background: #eceaf8; color: #3d3296; padding: 6px 10px; font-size: 13px; }
+  button.danger { background: #fdecec; color: var(--red); padding: 6px 10px; font-size: 13px; }
+  #code { display: none; margin-top: 12px; padding: 12px; background: #e7f8ee; border-radius: 10px; font: 700 19px "Consolas", monospace; direction: ltr; text-align: center; }
+  #msg { color: var(--red); font-size: 14px; min-height: 20px; margin-top: 6px; }
+  .tbl { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 620px; }
+  th, td { text-align: right; padding: 9px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-size: 13px; }
+  .statline { background: #f7f7fb; font-size: 14px; line-height: 1.8; }
+  .nums { display: flex; flex-wrap: wrap; gap: 8px 18px; font-weight: 700; }
+  .recent { color: var(--muted); font-size: 13px; margin-top: 6px; direction: ltr; text-align: left; }
+  .shown { direction: ltr; text-align: left; font: 700 15px "Consolas", monospace; color: var(--brand); margin-top: 4px; }
+  .on { color: var(--green); font-weight: 600; } .off { color: var(--red); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>لوحة رموز مساعد نور</h1>
+  <div class="card">
+    <label for="key">مفتاح الإدارة (من ملف admin-key.txt)</label>
+    <div class="row"><input id="key" type="password" autocomplete="off"><button id="load">دخول</button><button id="logout" class="danger" hidden>خروج</button></div>
+    <div id="msg"></div>
+    <p id="saved" style="font-size:13px;color:var(--muted);margin:6px 0 0" hidden>المفتاح محفوظ في هذا المتصفح فقط، والدخول تلقائي. اضغط «خروج» لمسحه، خصوصاً على جهاز مشترك.</p>
+  </div>
+  <div class="card">
+    <label for="label">اسم المعلم</label>
+    <div class="row"><input id="label" placeholder="مثال: الأستاذ أحمد"><button id="create">إنشاء رمز</button></div>
+    <div id="code"></div>
+    <p style="font-size:13px;color:var(--muted);margin-bottom:0">الرمز يبقى محفوظاً مشفراً، وتقدر تظهره لاحقاً من زر إظهار.</p>
+  </div>
+  <div class="card tbl"><table><thead><tr><th>المعلم</th><th>الحالة</th><th>الجهاز</th><th>آخر استخدام</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+</main>
+<script>
+const API = 'https://ndivzngrcfqasrrnbqpc.supabase.co/functions/v1/noor-api';
+const $ = (id) => document.getElementById(id);
+const DELETE_API = 'https://ndivzngrcfqasrrnbqpc.supabase.co/functions/v1/noor-license-delete';
+const ERR = { unauthorized: 'مفتاح الإدارة غير صحيح.', too_many_attempts: 'محاولات كثيرة. حاول بعد ساعة.', bad_request: 'اكتب اسم المعلم.' };
+async function call(body) {
+  const res = await fetch(API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-key': $('key').value.trim() }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (data.error) throw new Error(ERR[data.error] || 'حدث خطأ في الخادم.');
+  return data;
+}
+async function removeLicense(id) {
+  const res = await fetch(DELETE_API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-key': $('key').value.trim() }, body: JSON.stringify({ id }) });
+  const data = await res.json();
+  if (data.error) throw new Error(ERR[data.error] || 'حدث خطأ في الخادم.');
+}
+const CODES_API = 'https://ndivzngrcfqasrrnbqpc.supabase.co/functions/v1/noor-license-codes';
+const encoder = new TextEncoder();
+let savedCodes = {};
+let revealId = null; // a just-issued code opens by itself
+async function codesCall(body) {
+  const res = await fetch(CODES_API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-key': $('key').value.trim() }, body: JSON.stringify(body) });
+  const data = await res.json();
+  if (data.error) throw new Error(ERR[data.error] || 'حدث خطأ في الخادم.');
+  return data;
+}
+// The code key comes from the admin key, so the server only ever holds unreadable text.
+async function codeKey() {
+  const raw = await crypto.subtle.digest('SHA-256', encoder.encode($('key').value.trim() + ':codes'));
+  return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function storeCode(code, id) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await codeKey(), encoder.encode(code));
+  const bytes = new Uint8Array([...iv, ...new Uint8Array(data)]);
+  await codesCall({ action: 'save', id, code_enc: btoa(String.fromCharCode(...bytes)) });
+}
+async function readCode(enc) {
+  const bytes = Uint8Array.from(atob(enc), (c) => c.charCodeAt(0));
+  const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, await codeKey(), bytes.slice(12));
+  return new TextDecoder().decode(data);
+}
+function showCode(enc, nameCell) {
+  const b = document.createElement('button');
+  b.textContent = 'إظهار'; b.className = 'alt';
+  b.onclick = async () => {
+    const open = nameCell.querySelector('.shown');
+    if (open) { open.remove(); b.textContent = 'إظهار'; return; }
+    const d = document.createElement('div');
+    d.className = 'shown'; d.textContent = await readCode(enc);
+    nameCell.append(d); b.textContent = 'إخفاء';
+  };
+  return b;
+}
+const STATS_API = 'https://ndivzngrcfqasrrnbqpc.supabase.co/functions/v1/noor-stats';
+const KIND = { homework: 'واجب', plan: 'تحضير', game: 'لعبة', file: 'ملف', discussion: 'نقاش' };
+let usage = {};
+async function loadStats() {
+  const res = await fetch(STATS_API, { method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-key': $('key').value.trim() }, body: JSON.stringify({ action: 'stats' }) });
+  const data = await res.json();
+  if (data.error) throw new Error(ERR[data.error] || 'حدث خطأ في الخادم.');
+  usage = data.stats;
+}
+function statsButton(id, row) {
+  const b = document.createElement('button');
+  b.textContent = 'إحصائيات'; b.className = 'alt';
+  b.onclick = () => {
+    const next = row.nextElementSibling;
+    if (next && next.classList.contains('statline')) { next.remove(); return; }
+    const s = usage[id] || { lessons: 0, homeworks: 0, questions: 0, plans: 0, games: 0, files: 0, discussions: 0, recent: [] };
+    const tr = document.createElement('tr'), td = document.createElement('td');
+    tr.className = 'statline'; td.colSpan = 5;
+    const nums = document.createElement('div');
+    nums.className = 'nums';
+    [['الدروس', s.lessons], ['الواجبات', s.homeworks], ['الأسئلة', s.questions], ['التحاضير', s.plans], ['الألعاب', s.games], ['الملفات', s.files || 0], ['النقاشات', s.discussions || 0]].forEach(([n, v]) => { const x = document.createElement('span'); x.textContent = `${n}: ${v}`; nums.append(x); });
+    td.append(nums);
+    s.recent.forEach((r) => {
+      const d = document.createElement('div');
+      d.className = 'recent';
+      d.textContent = `${when(r.at)} · Grade ${r.grade} ${r.unit} ${r.lesson} · ${KIND[r.kind]}${r.questions ? ` (${r.questions})` : ''}`;
+      td.append(d);
+    });
+    if (!s.recent.length) td.append('لا يوجد استخدام مسجل بعد.');
+    tr.append(td); row.after(tr);
+  };
+  return b;
+}
+const when = (v) => (v ? new Date(v).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' }) : '-');
+function action(text, cls, confirmText, run) {
+  const b = document.createElement('button');
+  b.textContent = text; b.className = cls;
+  b.onclick = async () => {
+    if (confirmText && !confirm(confirmText)) return;
+    try { await run(); load(); } catch (e) { $('msg').textContent = e.message; }
+  };
+  return b;
+}
+async function load() {
+  try {
+    $('msg').textContent = '';
+    const { licenses } = await call({ admin: 'list' });
+    const { codes } = await codesCall({ action: 'list' });
+    savedCodes = Object.fromEntries(codes.map((c) => [c.id, c.code_enc]));
+    await loadStats();
+    $('rows').replaceChildren(...licenses.map((l) => {
+      const tr = document.createElement('tr');
+      const cells = [l.label, l.status === 'active' ? 'فعّال' : 'موقوف', l.activated_at ? 'مرتبط' : 'لم يُفعّل', when(l.last_used_at)];
+      cells.forEach((t, i) => { const td = document.createElement('td'); td.textContent = t; if (i === 1) td.className = l.status === 'active' ? 'on' : 'off'; tr.append(td); });
+      const td = document.createElement('td');
+      td.append(statsButton(l.id, tr), ' ');
+      const show = savedCodes[l.id] && showCode(savedCodes[l.id], tr.firstChild);
+      td.append(show || action('رمز جديد', 'alt', `إصدار رمز جديد لـ ${l.label}؟ الرمز القديم سيتوقف عن التفعيل.`, async () => {
+        await storeCode((await codesCall({ action: 'rotate', id: l.id })).code, l.id);
+        revealId = l.id;
+      }), ' ');
+      if (show && l.id === revealId) { revealId = null; show.click(); }
+      td.append(l.status === 'active'
+        ? action('إيقاف', 'danger', `إيقاف رمز ${l.label}؟`, () => call({ admin: 'revoke', id: l.id }))
+        : action('إعادة تشغيل', 'alt', null, () => call({ admin: 'restore', id: l.id })));
+      td.append(' ', action('تغيير الجهاز', 'alt', `السماح لـ ${l.label} بالتفعيل على جهاز جديد؟`, () => call({ admin: 'reset', id: l.id })));
+      td.append(' ', action('حذف', 'danger', `حذف رمز ${l.label} نهائياً؟ لا يمكن التراجع، ولن يعمل الرمز بعد ذلك.`, () => removeLicense(l.id)));
+      tr.append(td);
+      return tr;
+    }));
+    rememberKey();
+  } catch (e) {
+    $('msg').textContent = e.message;
+    if (e.message === ERR.unauthorized) forgetKey(false);
+  }
+}
+// The admin key is typed once and then kept in this browser, so the panel opens signed in.
+const KEY_STORE = 'noorAdminKey';
+function rememberKey() {
+  try { localStorage.setItem(KEY_STORE, $('key').value.trim()); } catch (e) { /* private window: type it each time */ }
+  $('logout').hidden = false; $('saved').hidden = false;
+}
+function forgetKey(clearInput = true) {
+  try { localStorage.removeItem(KEY_STORE); } catch (e) { /* nothing saved */ }
+  $('logout').hidden = true; $('saved').hidden = true;
+  if (clearInput) { $('key').value = ''; $('rows').replaceChildren(); $('code').style.display = 'none'; $('msg').textContent = ''; }
+}
+$('logout').onclick = () => forgetKey(true);
+$('key').addEventListener('keydown', (e) => { if (e.key === 'Enter') load(); });
+try {
+  const savedKey = localStorage.getItem(KEY_STORE);
+  if (savedKey) { $('key').value = savedKey; load(); }
+} catch (e) { /* no storage: sign in by hand */ }
+$('load').onclick = load;
+$('create').onclick = async () => {
+  try {
+    const { code, id } = await codesCall({ action: 'create', label: $('label').value });
+    await storeCode(code, id);
+    $('code').textContent = code; $('code').style.display = 'block'; $('label').value = '';
+    load();
+  } catch (e) { $('msg').textContent = e.message; }
+};
+</script>
+</body>
+</html>
